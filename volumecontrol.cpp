@@ -281,7 +281,7 @@ bool SetVolume(float level);
 
 void CreateTrayIcon(HWND hWnd);
 void RemoveTrayIcon();
-void ShowTrayMenu(HWND hWnd);
+void ShowTrayMenu(HWND hWnd, const POINT* pClickPt = nullptr);
 
 bool IsAutoStartEnabled();
 void ToggleAutoStart();
@@ -295,7 +295,7 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.1";
+static const wchar_t* const kAppVersion = L"2.7.2";
 
 static void PrepareForUpdateShutdown()
 {
@@ -821,27 +821,35 @@ void RemoveTrayIcon()
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
 }
 
-void ShowTrayMenu(HWND hWnd)
+void ShowTrayMenu(HWND hWnd, const POINT* pClickPt)
 {
     if (g_bMenuOpen) return;
 
     HMENU hMenu = CreatePopupMenu();
+    WCHAR szTimer[64];
+    const wchar_t* szTimerItem;
     if (g_bShutdownTimerActive) {
         int h = g_shutdownTimerSecondsLeft / 3600;
         int m = (g_shutdownTimerSecondsLeft % 3600) / 60;
         int s = g_shutdownTimerSecondsLeft % 60;
-        WCHAR szTimer[64];
         swprintf_s(szTimer, L"컴퓨터 종료 타이머 취소 (%02d:%02d:%02d)", h, m, s);
-        AppendMenu(hMenu, MF_STRING, ID_TRAY_SHUTDOWNTIMER, szTimer);
+        szTimerItem = szTimer;
     } else {
-        AppendMenu(hMenu, MF_STRING, ID_TRAY_SHUTDOWNTIMER, L"컴퓨터 종료 타이머...");
+        szTimerItem = L"컴퓨터 종료 타이머...";
     }
+    AppendMenu(hMenu, MF_STRING, ID_TRAY_SHUTDOWNTIMER, szTimerItem);
     AppendMenu(hMenu, MF_STRING, ID_TRAY_SETTINGS, L"설정...");
     AppendMenu(hMenu, MF_STRING, ID_TRAY_UPDATE, L"업데이트 확인...");
     AppendMenu(hMenu, MF_STRING, ID_TRAY_EXIT, L"종료");
+    const wchar_t* menuItems[] = { szTimerItem, L"설정...", L"업데이트 확인...", L"종료" };
 
+    // 메뉴는 나중에 읽은 커서 위치가 아니라 실제로 우클릭한 위치에 띄운다
     POINT pt;
-    GetCursorPos(&pt);
+    if (pClickPt) {
+        pt = *pClickPt;
+    } else {
+        GetCursorPos(&pt);
+    }
 
     // 메뉴가 열려 있는 동안 타이머에 의한 Z-order 재배치 방지
     g_bMenuOpen = true;
@@ -869,9 +877,50 @@ void ShowTrayMenu(HWND hWnd)
         }
     }
 
+    // 모니터링 창은 화면 오른쪽(트레이 옆)에 있어서, 왼쪽 정렬로 띄우면
+    // 메뉴가 화면 오른쪽 끝에 걸려 Windows가 왼쪽으로 밀어버린다.
+    // 그래서 클릭 위치가 달라도 메뉴가 항상 같은 자리에 뜬 것처럼 보인다.
+    // 오른쪽 공간이 메뉴 너비보다 좁으면 오른쪽 정렬로 바꿔
+    // 메뉴의 오른쪽 끝이 클릭 위치에 오도록 한다.
+    UINT uHAlign = TPM_LEFTALIGN;
+    {
+        UINT dpi = GetWindowDpi(hWnd);
+        int menuWidth = MulDiv(220, (int)dpi, 96);
+        NONCLIENTMETRICSW ncm = { sizeof(NONCLIENTMETRICSW) };
+        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+            HFONT hMenuFont = CreateFontIndirectW(&ncm.lfMenuFont);
+            HDC hdc = GetDC(hWnd);
+            if (hMenuFont && hdc) {
+                HFONT hOldFont = (HFONT)SelectObject(hdc, hMenuFont);
+                int maxTextWidth = 0;
+                for (const wchar_t* item : menuItems) {
+                    SIZE sz = { 0 };
+                    if (GetTextExtentPoint32W(hdc, item, lstrlenW(item), &sz) &&
+                        sz.cx > maxTextWidth) {
+                        maxTextWidth = sz.cx;
+                    }
+                }
+                SelectObject(hdc, hOldFont);
+                if (maxTextWidth > 0) {
+                    // 체크 표시 여백 + 좌우 패딩 + 테두리
+                    menuWidth = maxTextWidth + MulDiv(52, (int)dpi, 96);
+                }
+            }
+            if (hdc) ReleaseDC(hWnd, hdc);
+            if (hMenuFont) DeleteObject(hMenuFont);
+        }
+
+        MONITORINFO mi = { sizeof(MONITORINFO) };
+        HMONITOR hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if (hMonitor && GetMonitorInfoW(hMonitor, &mi) &&
+            pt.x + menuWidth > mi.rcWork.right) {
+            uHAlign = TPM_RIGHTALIGN;
+        }
+    }
+
     UINT cmd = TrackPopupMenuEx(
         hMenu,
-        TPM_RETURNCMD | TPM_LEFTALIGN | uAlign | TPM_RIGHTBUTTON,
+        TPM_RETURNCMD | uHAlign | uAlign | TPM_RIGHTBUTTON,
         pt.x, pt.y,
         hWnd,
         &tpm
@@ -1140,7 +1189,7 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
                     GetWindowRect(g_hSysMonitorWnd, &rcMon);
                     if (PtInRect(&rcMon, pt)) {
                         if (g_hWnd && IsWindow(g_hWnd)) {
-                            PostMessageW(g_hWnd, WM_APP_SHOW_MONITOR_MENU, 0, 0);
+                            PostMessageW(g_hWnd, WM_APP_SHOW_MONITOR_MENU, (WPARAM)(int)pt.x, (LPARAM)(int)pt.y);
                         }
                         return 1; // 작업표시줄로 우클릭 뗌이 전달되는 것을 방지
                     }
@@ -1180,8 +1229,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         return 0;
 
     case WM_APP_SHOW_MONITOR_MENU:
-        ShowTrayMenu(g_hSysMonitorWnd ? g_hSysMonitorWnd : hWnd);
+    {
+        POINT ptClick = { (int)wParam, (int)lParam };
+        ShowTrayMenu(g_hSysMonitorWnd ? g_hSysMonitorWnd : hWnd, &ptClick);
         return 0;
+    }
 
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
@@ -1580,8 +1632,12 @@ LRESULT CALLBACK SysMonitorWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARA
     }
 
     case WM_RBUTTONUP:
-        ShowTrayMenu(hWnd);
+    {
+        POINT ptClick = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        ClientToScreen(hWnd, &ptClick);
+        ShowTrayMenu(hWnd, &ptClick);
         return 0;
+    }
 
     case WM_CONTEXTMENU:
         return 0;
