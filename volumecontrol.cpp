@@ -3,6 +3,7 @@
 
 #include "framework.h"
 #include "volumecontrol.h"
+#include "../common/AiOpenUpdater.h"
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(linker,"\"/manifestdependency:type='win32' \
 name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
@@ -294,6 +295,14 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
+static const wchar_t* const kAppVersion = L"2.7.1";
+
+static void PrepareForUpdateShutdown()
+{
+    TerminateSysMonitorHost();
+    RemoveTrayIcon();
+}
+
 bool IsMouseOnTaskbar(POINT pt);
 bool IsTaskbarWindow(HWND hwnd);
 bool IsFullscreenAppRunning();
@@ -400,6 +409,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
     CreateTrayIcon(g_hWnd);
     LogDebug(L"CreateTrayIcon done");
+
+    AiOpenUpdater::StartAutoUpdateLoop(
+        g_hWnd, L"volumecontrol", L"VolumeControl", kAppVersion,
+        1800, 15, PrepareForUpdateShutdown);
 
     g_hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, hInstance, 0);
     if (!g_hMouseHook) {
@@ -824,6 +837,7 @@ void ShowTrayMenu(HWND hWnd)
         AppendMenu(hMenu, MF_STRING, ID_TRAY_SHUTDOWNTIMER, L"컴퓨터 종료 타이머...");
     }
     AppendMenu(hMenu, MF_STRING, ID_TRAY_SETTINGS, L"설정...");
+    AppendMenu(hMenu, MF_STRING, ID_TRAY_UPDATE, L"업데이트 확인...");
     AppendMenu(hMenu, MF_STRING, ID_TRAY_EXIT, L"종료");
 
     POINT pt;
@@ -1191,6 +1205,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
         case ID_TRAY_SETTINGS:
             DialogBox(hInst, MAKEINTRESOURCE(IDD_SETTINGS), hWnd, SettingsDlgProc);
+            break;
+        case ID_TRAY_UPDATE:
+            AiOpenUpdater::CheckAndUpdateAsync(hWnd, L"volumecontrol", L"VolumeControl", kAppVersion);
             break;
         case ID_TRAY_SHUTDOWNTIMER:
             if (g_bShutdownTimerActive) {
@@ -2108,6 +2125,9 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
             return (INT_PTR)TRUE;
         }
 
+        case IDC_BTN_CHECK_UPDATE:
+            AiOpenUpdater::CheckAndUpdateAsync(g_hWnd ? g_hWnd : hDlg, L"volumecontrol", L"VolumeControl", kAppVersion);
+            return (INT_PTR)TRUE;
         case IDCANCEL:
             EndDialog(hDlg, LOWORD(wParam));
             return (INT_PTR)TRUE;
@@ -2123,12 +2143,30 @@ INT_PTR CALLBACK ShutdownTimerDlgProc(HWND hDlg, UINT message, WPARAM wParam, LP
     switch (message)
     {
     case WM_INITDIALOG:
-        SetDlgItemInt(hDlg, IDC_EDIT_HOURS, 0, FALSE);
-        SetDlgItemInt(hDlg, IDC_EDIT_MINUTES, 0, FALSE);
-        SetDlgItemInt(hDlg, IDC_EDIT_SECONDS, 0, FALSE);
-        return (INT_PTR)TRUE;
+        SetDlgItemTextW(hDlg, IDC_EDIT_HOURS, L"00");
+        SetDlgItemTextW(hDlg, IDC_EDIT_MINUTES, L"00");
+        SetDlgItemTextW(hDlg, IDC_EDIT_SECONDS, L"00");
+        SetFocus(GetDlgItem(hDlg, IDC_EDIT_HOURS));
+        SendDlgItemMessageW(hDlg, IDC_EDIT_HOURS, EM_SETSEL, 0, -1);
+        return (INT_PTR)FALSE;
 
     case WM_COMMAND:
+        if ((LOWORD(wParam) == IDC_EDIT_HOURS || LOWORD(wParam) == IDC_EDIT_MINUTES ||
+             LOWORD(wParam) == IDC_EDIT_SECONDS) && HIWORD(wParam) == EN_SETFOCUS)
+        {
+            SendDlgItemMessageW(hDlg, LOWORD(wParam), EM_SETSEL, 0, -1);
+            return (INT_PTR)TRUE;
+        }
+        if ((LOWORD(wParam) == IDC_EDIT_HOURS || LOWORD(wParam) == IDC_EDIT_MINUTES ||
+             LOWORD(wParam) == IDC_EDIT_SECONDS) && HIWORD(wParam) == EN_KILLFOCUS)
+        {
+            BOOL bTranslated;
+            int v = GetDlgItemInt(hDlg, LOWORD(wParam), &bTranslated, FALSE);
+            WCHAR szValue[16];
+            swprintf_s(szValue, L"%02d", v);
+            SetDlgItemTextW(hDlg, LOWORD(wParam), szValue);
+            return (INT_PTR)TRUE;
+        }
         if (LOWORD(wParam) == IDOK)
         {
             BOOL bTranslated;

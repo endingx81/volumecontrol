@@ -33,19 +33,15 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
     1. 도구 설치 후 필요한 환경 변수 갱신, 바이너리 검증, 후속 작업은 **에이전트가 직접 실행(`run_command`)하여 사용자가 곧바로 쓸 수 있는 상태로 완결**해 둘 것.
     2. 사용자에게 터미널 명령어를 안내할 때는 IDE 재시작 전까지 환경 변수가 상속되지 않는 문제를 감안하여 **무조건 검증된 절대 경로**를 기본으로 제공할 것.
 - **배포 산출물 중복 생성 및 패치 수정 시 버전(Version) 미갱신 금지**:
-  - 배포 아카이브는 중복 파일 없이 **단일 표준 버전 명칭(예: `VolumeControl_v1.0.1_Portable.zip`) 딱 1개만** 정갈하게 생성할 것.
-  - 코드/리소스 수정 및 배포가 발생하면 반드시 **시맨틱 버저닝(SemVer) 규칙에 따라 버전 번호를 명확히 상향(`v1.0.0` ➡️ `v1.0.1`)**하여 릴리스할 것.
-- **설치 프로그램(Setup.exe) 생성 시 외부 도구 탐색 낭비 금지 및 EasyInstall 표준 파이프라인 준수**:
-  - **실제 실수**: 설치 프로그램(Setup.exe) 생성 지시를 받았을 때, 프로젝트 환경에 구축된 자체 빌더를 확인하지 않고 Inno Setup(`iscc`), NSIS(`makensis`) 등 엉뚱한 외부 도구를 찾으며 헤매고 시간을 지체함. 동일 워크스페이스 그룹(`D:\coding\visualstudio\easyinstall`)에 전용 인스톨러 빌더가 이미 완성되어 있음에도 이를 즉시 활용하지 못함.
-  - **방지 원칙 (표준 배포 패키징 파이프라인)**:
-    1. **단일 설치 파일 빌더 절대 경로**:  
-       `& "D:\coding\visualstudio\easyinstall\bin\Release\easyinstall.exe" -i "<입력_바이너리_또는_폴더>" -o "<출력경로>\Setup.exe" -n "<프로그램명>" -v "<버전>" -p "ai-open.kr" -m "<메인_exe명>"`  
-       *(예: `& "D:\coding\visualstudio\easyinstall\bin\Release\easyinstall.exe" -i "D:\coding\visualstudio\clearMax\build\Release\clearMax.exe" -o "D:\coding\visualstudio\clearMax\ClearMax_Setup.exe" -n "clearMax" -v "1.14" -p "ai-open.kr" -m "clearMax.exe"`)*
-    2. **무설치 포터블 압축 아카이브 생성**:  
-       `powershell -Command "Compress-Archive -Path '<바이너리_경로>' -DestinationPath '<출력경로>\<프로그램명>_portable.zip' -Force"`
-    3. **GitHub Release 자동 배포 규격**:  
-       `gh release create <버전태그> <Setup.exe> <portable.zip> -F <릴리스노트.md> -t "<버전태그>"`
-    4. 설치 파일 생성 요구 시 타사 도구(`iscc`, `makensis` 등)를 일절 찾지 말고, 위 `easyinstall.exe` 절대 경로를 이용하여 즉시 1초 만에 원스톱으로 빌드할 것.
+  - 포터블(`*_Portable.zip`)은 생성하지 않으며, `dist\` 폴더에는 **`VolumeControl_v<버전>_Setup.exe`** 와 이를 압축한 **`VolumeControl_v<버전>_Setup.zip`** 딱 2개만 유지할 것(구버전 삭제).
+  - 코드/리소스 수정 및 배포가 발생하면 반드시 **시맨틱 버저닝(SemVer) 규칙에 따라 버전 번호를 명확히 상향**하고, `volumecontrol.cpp`의 `AiOpenUpdater::CheckAndUpdateAsync(..., L"volumecontrol", L"VolumeControl", L"<버전>")` 버전을 함께 갱신할 것.
+- **설치 프로그램(Setup.exe) 및 압축본(Setup.zip) 생성 시 EasyInstall 표준 파이프라인 준수**:
+  - **방지 원칙 (표준 배포 패키징 & 서버 배포 파이프라인)**:
+    1. **스테이징 후 원스톱 패키징 실행 (`dist\` 출력 필수)**:  
+       `x64\Release\volumecontrol.exe`와 `x64\Release\SysMonitorHost.exe`(PDB 제외)를 스테이징한 뒤:
+       `& "D:\coding\visualstudio\package_dist.ps1" -InputPath "<스테이징_폴더>" -ProjectDir "D:\coding\visualstudio\volumecontrol" -Name "VolumeControl" -Version "<버전>" -MainExe "volumecontrol.exe"`
+    2. **통합 서버 배포 (`https://ai-open.kr/programs/`)**:  
+       `& "D:\coding\visualstudio\deploy_programs.ps1"` 실행하여 서버 업로드·`index.html`·`versions.json` 자동 갱신(GitHub Releases 링크/커맨드 사용 금지).
 
 
 ### 🛠️ 도구 사용 실수 방지: `replace_file_content` 줄 번호 포함 금지
@@ -145,3 +141,6 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
   - 반드시 모니터링 창 내부 클릭 시 `pt.y`를 모니터링 창 상단(`rcExclude.top`, 상단 작업표시줄은 `rcExclude.bottom`)으로 보정하여 메뉴 바닥이 창 외곽에 밀착되어 정갈하게 펼쳐지도록 좌표를 보정해야 함.
   - 또한 메뉴를 띄울 때 숨은 창이 아닌 실제로 눈에 보이는 최상위 윈도우(`g_hSysMonitorWnd`)를 Owner 및 `SetForegroundWindow` 대상으로 넘겨야 포그라운드 활성화가 실패하지 않고, 메뉴 윈도우 역시 최상위(`TOPMOST`) 계층으로 올바르게 생성됨.
 
+### ⏱️ 종료 타이머 입력 라벨 순서 (숫자 뒤에 단위)
+- **실제 실수**: 컴퓨터 종료 타이머 대화상자에서 단위 라벨을 입력칸 앞에 배치해 `시간: 0 분: 0 초: 0`으로 읽혔다. 사용자가 `00시 00분 00초` 순서여야 한다고 지적함 (2026-12-16).
+- **방지 원칙**: 시간 입력 UI는 입력칸 뒤에 단위(시/분/초)를 붙이고, 초기값·포커스 해제 시 `%02d` 두 자리로 표시할 것.

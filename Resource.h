@@ -20,6 +20,7 @@
 #define ID_TRAY_SCREENSAVER     1025
 #define ID_TRAY_SETTINGS        1026
 #define ID_TRAY_SHUTDOWNTIMER   1027
+#define ID_TRAY_UPDATE          1028
 
 #define IDD_SETTINGS            1030
 #define IDC_CHK_NETWORK         1031
@@ -34,6 +35,7 @@
 #define IDC_BTN_MOVEUP          1051
 #define IDC_BTN_MOVEDOWN        1052
 #define IDC_STATIC_PREVIEW      1053
+#define IDC_BTN_CHECK_UPDATE    1054
 
 #define IDD_SHUTDOWNTIMER       1036
 #define IDC_EDIT_HOURS          1037
