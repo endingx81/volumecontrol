@@ -99,6 +99,10 @@ UINT_PTR g_nShutdownTimerId = 0;
 // SysMonitor globals
 HWND g_hSysMonitorWnd = NULL;
 bool g_bMenuOpen = false;
+// 메뉴가 떠 있는 상태에서 다른 곳을 우클릭하면, 기존 메뉴를 닫고
+// 그 위치에 다시 띄우기 위한 예약 좌표
+bool g_bMenuReopenPending = false;
+POINT g_ptMenuReopen = { 0, 0 };
 
 // 공유 메모리 구조체 (LHMWrapper C#과 동일한 레이아웃)
 #pragma pack(push, 4)
@@ -295,7 +299,7 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.2";
+static const wchar_t* const kAppVersion = L"2.7.3";
 
 static void PrepareForUpdateShutdown()
 {
@@ -853,78 +857,91 @@ void ShowTrayMenu(HWND hWnd, const POINT* pClickPt)
 
     // 메뉴가 열려 있는 동안 타이머에 의한 Z-order 재배치 방지
     g_bMenuOpen = true;
+    g_bMenuReopenPending = false;
 
-    // 포그라운드로 활성화 (외부 클릭 시 닫힘 보장 및 포커스 획득)
-    SetForegroundWindow(hWnd);
+    UINT cmd = 0;
+    for (;;) {
 
-    TPMPARAMS tpm = { sizeof(TPMPARAMS) };
-    UINT uAlign = TPM_BOTTOMALIGN;
+        // 포그라운드로 활성화 (외부 클릭 시 닫힘 보장 및 포커스 획득)
+        SetForegroundWindow(hWnd);
 
-    // 모니터링 창 영역을 배제 영역(rcExclude)으로 설정하여 메뉴가 모니터링 화면을 덮지 않도록 방지
-    if (g_hSysMonitorWnd && IsWindow(g_hSysMonitorWnd)) {
-        GetWindowRect(g_hSysMonitorWnd, &tpm.rcExclude);
-        // 커서가 모니터링 창 영역 내부를 클릭한 경우 배제 영역 충돌을 방지하고 외곽에 밀착되도록 좌표 조정
-        if (PtInRect(&tpm.rcExclude, pt)) {
-            if (tpm.rcExclude.top < 100) {
-                // 상단 작업표시줄인 경우: 모니터링 창 아래로 표시
-                pt.y = tpm.rcExclude.bottom;
-                uAlign = TPM_TOPALIGN;
-            } else {
-                // 일반적인 하단 작업표시줄: 모니터링 창 위로 표시
-                pt.y = tpm.rcExclude.top;
-                uAlign = TPM_BOTTOMALIGN;
+        TPMPARAMS tpm = { sizeof(TPMPARAMS) };
+        UINT uAlign = TPM_BOTTOMALIGN;
+
+        // 모니터링 창 영역을 배제 영역(rcExclude)으로 설정하여 메뉴가 모니터링 화면을 덮지 않도록 방지
+        if (g_hSysMonitorWnd && IsWindow(g_hSysMonitorWnd)) {
+            GetWindowRect(g_hSysMonitorWnd, &tpm.rcExclude);
+            // 커서가 모니터링 창 영역 내부를 클릭한 경우 배제 영역 충돌을 방지하고 외곽에 밀착되도록 좌표 조정
+            if (PtInRect(&tpm.rcExclude, pt)) {
+                if (tpm.rcExclude.top < 100) {
+                    // 상단 작업표시줄인 경우: 모니터링 창 아래로 표시
+                    pt.y = tpm.rcExclude.bottom;
+                    uAlign = TPM_TOPALIGN;
+                } else {
+                    // 일반적인 하단 작업표시줄: 모니터링 창 위로 표시
+                    pt.y = tpm.rcExclude.top;
+                    uAlign = TPM_BOTTOMALIGN;
+                }
             }
         }
-    }
 
-    // 모니터링 창은 화면 오른쪽(트레이 옆)에 있어서, 왼쪽 정렬로 띄우면
-    // 메뉴가 화면 오른쪽 끝에 걸려 Windows가 왼쪽으로 밀어버린다.
-    // 그래서 클릭 위치가 달라도 메뉴가 항상 같은 자리에 뜬 것처럼 보인다.
-    // 오른쪽 공간이 메뉴 너비보다 좁으면 오른쪽 정렬로 바꿔
-    // 메뉴의 오른쪽 끝이 클릭 위치에 오도록 한다.
-    UINT uHAlign = TPM_LEFTALIGN;
-    {
-        UINT dpi = GetWindowDpi(hWnd);
-        int menuWidth = MulDiv(220, (int)dpi, 96);
-        NONCLIENTMETRICSW ncm = { sizeof(NONCLIENTMETRICSW) };
-        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
-            HFONT hMenuFont = CreateFontIndirectW(&ncm.lfMenuFont);
-            HDC hdc = GetDC(hWnd);
-            if (hMenuFont && hdc) {
-                HFONT hOldFont = (HFONT)SelectObject(hdc, hMenuFont);
-                int maxTextWidth = 0;
-                for (const wchar_t* item : menuItems) {
-                    SIZE sz = { 0 };
-                    if (GetTextExtentPoint32W(hdc, item, lstrlenW(item), &sz) &&
-                        sz.cx > maxTextWidth) {
-                        maxTextWidth = sz.cx;
+        // 모니터링 창은 화면 오른쪽(트레이 옆)에 있어서, 왼쪽 정렬로 띄우면
+        // 메뉴가 화면 오른쪽 끝에 걸려 Windows가 왼쪽으로 밀어버린다.
+        // 그래서 클릭 위치가 달라도 메뉴가 항상 같은 자리에 뜬 것처럼 보인다.
+        // 오른쪽 공간이 메뉴 너비보다 좁으면 오른쪽 정렬로 바꿔
+        // 메뉴의 오른쪽 끝이 클릭 위치에 오도록 한다.
+        UINT uHAlign = TPM_LEFTALIGN;
+        {
+            UINT dpi = GetWindowDpi(hWnd);
+            int menuWidth = MulDiv(220, (int)dpi, 96);
+            NONCLIENTMETRICSW ncm = { sizeof(NONCLIENTMETRICSW) };
+            if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+                HFONT hMenuFont = CreateFontIndirectW(&ncm.lfMenuFont);
+                HDC hdc = GetDC(hWnd);
+                if (hMenuFont && hdc) {
+                    HFONT hOldFont = (HFONT)SelectObject(hdc, hMenuFont);
+                    int maxTextWidth = 0;
+                    for (const wchar_t* item : menuItems) {
+                        SIZE sz = { 0 };
+                        if (GetTextExtentPoint32W(hdc, item, lstrlenW(item), &sz) &&
+                            sz.cx > maxTextWidth) {
+                            maxTextWidth = sz.cx;
+                        }
+                    }
+                    SelectObject(hdc, hOldFont);
+                    if (maxTextWidth > 0) {
+                        // 체크 표시 여백 + 좌우 패딩 + 테두리
+                        menuWidth = maxTextWidth + MulDiv(52, (int)dpi, 96);
                     }
                 }
-                SelectObject(hdc, hOldFont);
-                if (maxTextWidth > 0) {
-                    // 체크 표시 여백 + 좌우 패딩 + 테두리
-                    menuWidth = maxTextWidth + MulDiv(52, (int)dpi, 96);
-                }
+                if (hdc) ReleaseDC(hWnd, hdc);
+                if (hMenuFont) DeleteObject(hMenuFont);
             }
-            if (hdc) ReleaseDC(hWnd, hdc);
-            if (hMenuFont) DeleteObject(hMenuFont);
+
+            MONITORINFO mi = { sizeof(MONITORINFO) };
+            HMONITOR hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if (hMonitor && GetMonitorInfoW(hMonitor, &mi) &&
+                pt.x + menuWidth > mi.rcWork.right) {
+                uHAlign = TPM_RIGHTALIGN;
+            }
         }
 
-        MONITORINFO mi = { sizeof(MONITORINFO) };
-        HMONITOR hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        if (hMonitor && GetMonitorInfoW(hMonitor, &mi) &&
-            pt.x + menuWidth > mi.rcWork.right) {
-            uHAlign = TPM_RIGHTALIGN;
+        cmd = TrackPopupMenuEx(
+            hMenu,
+            TPM_RETURNCMD | uHAlign | uAlign | TPM_RIGHTBUTTON,
+            pt.x, pt.y,
+            hWnd,
+            &tpm
+        );
+
+        // 떠 있는 메뉴를 다른 곳 우클릭으로 닫은 경우, 그 위치에 다시 띄운다
+        if (cmd == 0 && g_bMenuReopenPending) {
+            pt = g_ptMenuReopen;
+            g_bMenuReopenPending = false;
+            continue;
         }
+        break;
     }
-
-    UINT cmd = TrackPopupMenuEx(
-        hMenu,
-        TPM_RETURNCMD | uHAlign | uAlign | TPM_RIGHTBUTTON,
-        pt.x, pt.y,
-        hWnd,
-        &tpm
-    );
 
     PostMessage(hWnd, WM_NULL, 0, 0);
     g_bMenuOpen = false;
@@ -1188,7 +1205,15 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
                     RECT rcMon = { 0 };
                     GetWindowRect(g_hSysMonitorWnd, &rcMon);
                     if (PtInRect(&rcMon, pt)) {
-                        if (g_hWnd && IsWindow(g_hWnd)) {
+                        if (g_bMenuOpen) {
+                            // 메뉴가 이미 떠 있으면 클릭을 삼켜버려서 메뉴가
+                            // 닫히지도, 새 위치로 옮겨가지도 않는다.
+                            // 새 위치를 예약하고 기존 메뉴를 닫으면
+                            // ShowTrayMenu가 그 위치에 다시 띄운다.
+                            g_ptMenuReopen = pt;
+                            g_bMenuReopenPending = true;
+                            EndMenu();
+                        } else if (g_hWnd && IsWindow(g_hWnd)) {
                             PostMessageW(g_hWnd, WM_APP_SHOW_MONITOR_MENU, (WPARAM)(int)pt.x, (LPARAM)(int)pt.y);
                         }
                         return 1; // 작업표시줄로 우클릭 뗌이 전달되는 것을 방지
