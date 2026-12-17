@@ -286,6 +286,7 @@ bool SetVolume(float level);
 void CreateTrayIcon(HWND hWnd);
 void RemoveTrayIcon();
 void ShowTrayMenu(HWND hWnd, const POINT* pClickPt = nullptr);
+bool InstallMouseHook();
 
 bool IsAutoStartEnabled();
 void ToggleAutoStart();
@@ -299,7 +300,7 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.3";
+static const wchar_t* const kAppVersion = L"2.7.4";
 
 static void PrepareForUpdateShutdown()
 {
@@ -418,13 +419,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
         g_hWnd, L"volumecontrol", L"VolumeControl", kAppVersion,
         1800, 15, PrepareForUpdateShutdown);
 
-    g_hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, hInstance, 0);
-    if (!g_hMouseHook) {
+    if (!InstallMouseHook()) {
         LogDebug(L"SetWindowsHookEx failed!");
         MessageBox(NULL, L"Failed to install mouse hook.", L"Error", MB_ICONERROR);
     } else {
         LogDebug(L"SetWindowsHookEx succeeded");
     }
+    // Windows는 저수준 훅 콜백이 시간 제한을 넘기면 훅을 조용히 제거해버린다.
+    // 그러면 우클릭/휠이 어느 순간부터 반응이 없어지므로 주기적으로 다시 설치한다.
+    SetTimer(g_hWnd, 6, 10000, NULL);
 
     LogDebug(L"Entering message loop");
     MSG msg;
@@ -1161,6 +1164,16 @@ bool IsMouseOnTaskbar(POINT pt)
     return false;
 }
 
+bool InstallMouseHook()
+{
+    if (g_hMouseHook) {
+        UnhookWindowsHookEx(g_hMouseHook);
+        g_hMouseHook = NULL;
+    }
+    g_hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, hInst, 0);
+    return g_hMouseHook != NULL;
+}
+
 LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
     static bool s_bRightClickOnMonitor = false;
@@ -1334,6 +1347,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             KillTimer(hWnd, 5);
             if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) {
                 SetTimer(hWnd, 5, 2000, NULL);
+            }
+        }
+        else if (wParam == 6) {
+            // 훅 워치독: 제거됐을지 모르는 저수준 마우스 훅을 다시 설치
+            if (!g_bMenuOpen) {
+                InstallMouseHook();
             }
         }
         break;
