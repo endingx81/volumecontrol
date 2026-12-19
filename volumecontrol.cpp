@@ -102,6 +102,7 @@ bool g_bMenuOpen = false;
 // 메뉴가 떠 있는 상태에서 다른 곳을 우클릭하면, 기존 메뉴를 닫고
 // 그 위치에 다시 띄우기 위한 예약 좌표
 bool g_bMenuReopenPending = false;
+DWORD g_dwMenuOpenTick = 0;
 POINT g_ptMenuReopen = { 0, 0 };
 
 // 공유 메모리 구조체 (LHMWrapper C#과 동일한 레이아웃)
@@ -300,7 +301,7 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.4";
+static const wchar_t* const kAppVersion = L"2.7.5";
 
 static void PrepareForUpdateShutdown()
 {
@@ -830,7 +831,10 @@ void RemoveTrayIcon()
 
 void ShowTrayMenu(HWND hWnd, const POINT* pClickPt)
 {
-    if (g_bMenuOpen) return;
+    if (g_bMenuOpen) {
+        LogDebug(L"ShowTrayMenu skipped: menu already open");
+        return;
+    }
 
     HMENU hMenu = CreatePopupMenu();
     WCHAR szTimer[64];
@@ -861,6 +865,12 @@ void ShowTrayMenu(HWND hWnd, const POINT* pClickPt)
     // 메뉴가 열려 있는 동안 타이머에 의한 Z-order 재배치 방지
     g_bMenuOpen = true;
     g_bMenuReopenPending = false;
+    g_dwMenuOpenTick = GetTickCount();
+    {
+        WCHAR szLog[128];
+        swprintf_s(szLog, L"ShowTrayMenu at %d,%d", pt.x, pt.y);
+        LogDebug(szLog);
+    }
 
     UINT cmd = 0;
     for (;;) {
@@ -929,6 +939,7 @@ void ShowTrayMenu(HWND hWnd, const POINT* pClickPt)
             }
         }
 
+        g_dwMenuOpenTick = GetTickCount();
         cmd = TrackPopupMenuEx(
             hMenu,
             TPM_RETURNCMD | uHAlign | uAlign | TPM_RIGHTBUTTON,
@@ -949,6 +960,11 @@ void ShowTrayMenu(HWND hWnd, const POINT* pClickPt)
     PostMessage(hWnd, WM_NULL, 0, 0);
     g_bMenuOpen = false;
     DestroyMenu(hMenu);
+    {
+        WCHAR szLog[128];
+        swprintf_s(szLog, L"ShowTrayMenu closed cmd=%u", cmd);
+        LogDebug(szLog);
+    }
 
     if (cmd != 0) {
         SendMessage(g_hWnd, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
@@ -1269,7 +1285,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_APP_SHOW_MONITOR_MENU:
     {
         POINT ptClick = { (int)wParam, (int)lParam };
-        ShowTrayMenu(g_hSysMonitorWnd ? g_hSysMonitorWnd : hWnd, &ptClick);
+        ShowTrayMenu(hWnd, &ptClick);
         return 0;
     }
 
@@ -1351,8 +1367,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else if (wParam == 6) {
             // 훅 워치독: 제거됐을지 모르는 저수준 마우스 훅을 다시 설치
-            if (!g_bMenuOpen) {
-                InstallMouseHook();
+            InstallMouseHook();
+            // 메뉴가 보이지 않는 상태로 모달 루프에 갇히면 g_bMenuOpen이
+            // 계속 true라 이후 메뉴가 전부 무시된다. 오래 열린 메뉴는 강제 종료.
+            if (g_bMenuOpen && GetTickCount() - g_dwMenuOpenTick > 120000) {
+                LogDebug(L"Watchdog: force-closing stuck menu");
+                g_bMenuReopenPending = false;
+                EndMenu();
+                if (GetTickCount() - g_dwMenuOpenTick > 130000) {
+                    g_bMenuOpen = false;
+                }
             }
         }
         break;
@@ -1679,7 +1703,7 @@ LRESULT CALLBACK SysMonitorWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARA
     {
         POINT ptClick = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ClientToScreen(hWnd, &ptClick);
-        ShowTrayMenu(hWnd, &ptClick);
+        ShowTrayMenu(g_hWnd ? g_hWnd : hWnd, &ptClick);
         return 0;
     }
 
