@@ -195,3 +195,35 @@ BEGIN
     DEFPUSHBUTTON   "확인",IDOK,35,38,50,14
     PUSHBUTTON      "취소",IDCANCEL,95,38,50,14
 END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 2,7,5,0
+ PRODUCTVERSION 2,7,5,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "CompanyName", "ai-open.kr"
+            VALUE "FileDescription", "VolumeControl"
+            VALUE "FileVersion", "2.7.5.0"
+            VALUE "InternalName", "VolumeControl.exe"
+            VALUE "OriginalFilename", "VolumeControl.exe"
+            VALUE "ProductName", "VolumeControl"
+            VALUE "ProductVersion", "2.7.5"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x412, 1200
+    END
+END

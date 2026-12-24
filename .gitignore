@@ -36,3 +36,5 @@ temp_rc.txt
 
 # Installer build output
 VolumeControl_Setup.exe
+# Distribution outputs
+dist/
