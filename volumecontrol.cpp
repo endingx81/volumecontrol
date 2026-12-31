@@ -301,7 +301,7 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.5";
+static const wchar_t* const kAppVersion = L"2.7.6";
 
 static void PrepareForUpdateShutdown()
 {
@@ -336,6 +336,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     _In_ LPWSTR    lpCmdLine,
     _In_ int       nCmdShow)
 {
+    // Defense: if an old installer invokes --register/--unregister, exit
+    // silently without creating any window or tray icon. This program does
+    // not opt in to register calls (easyinstall v1.0.12+, opt-in only), so
+    // the installer must not call it at all; this is only a guard.
+    if (lpCmdLine) {
+        const wchar_t* p = lpCmdLine;
+        while (*p) {
+            while (*p == L' ' || *p == L'\t') ++p;
+            const wchar_t* start = p;
+            while (*p && *p != L' ' && *p != L'\t') ++p;
+            size_t len = (size_t)(p - start);
+            if ((len == 10 && _wcsnicmp(start, L"--register", 10) == 0) ||
+                (len == 12 && _wcsnicmp(start, L"--unregister", 12) == 0)) {
+                return 0;
+            }
+        }
+    }
+
     UNREFERENCED_PARAMETER(hPrevInstance);
     UNREFERENCED_PARAMETER(lpCmdLine);
     UNREFERENCED_PARAMETER(nCmdShow);
