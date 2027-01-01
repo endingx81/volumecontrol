@@ -4,6 +4,8 @@
 #include "framework.h"
 #include "volumecontrol.h"
 #include "../common/AiOpenUpdater.h"
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(linker,"\"/manifestdependency:type='win32' \
 name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
@@ -301,13 +303,13 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.7";
+static const wchar_t* const kAppVersion = L"2.7.8";
 
 // ---- tailremote panel style (2027-01-01 user direction) ----
 // Light background, white rounded cards, blue accent. Design only:
 // no behavior, hook, menu, or monitoring logic changes here.
 namespace PanelStyle {
-    const COLORREF kBg        = RGB(0xFA, 0xFA, 0xFC);
+    const COLORREF kBg        = RGB(0xFF, 0xFF, 0xFF); // white background (2027-01-01 user); cards keep border+shadow
     const COLORREF kCard      = RGB(0xFF, 0xFF, 0xFF);
     const COLORREF kBorder    = RGB(0xE8, 0xEA, 0xEE);
     const COLORREF kText      = RGB(0x18, 0x1B, 0x21);
@@ -330,15 +332,46 @@ namespace PanelStyle {
         return b;
     }
 
+    inline void EnsureGdiplus() {
+        static ULONG_PTR token = 0;
+        if (!token) {
+            Gdiplus::GdiplusStartupInput input;
+            Gdiplus::GdiplusStartup(&token, &input, NULL);
+        }
+    }
+
+    inline void RoundRectPath(Gdiplus::GraphicsPath& path, const RECT& rc, int radius) {
+        float x = (float)rc.left + 0.5f;
+        float y = (float)rc.top + 0.5f;
+        float w = (float)(rc.right - rc.left) - 1.0f;
+        float h = (float)(rc.bottom - rc.top) - 1.0f;
+        float d = (float)radius * 2.0f;
+        if (d > w) d = w;
+        if (d > h) d = h;
+        path.AddArc(x, y, d, d, 180.0f, 90.0f);
+        path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+        path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+        path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+        path.CloseFigure();
+    }
+
+    // GDI RoundRect/region clipping leaves hard stair-stepped corners;
+    // draw rounded shapes with GDI+ anti-aliasing instead.
     inline void FillRoundRect(HDC hdc, const RECT& rc, int radius,
                               COLORREF fill, COLORREF border, int borderW = 1) {
-        HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, Brush(fill));
-        HPEN pen = CreatePen(PS_SOLID, borderW, border);
-        HPEN oldPen = (HPEN)SelectObject(hdc, pen);
-        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
-        SelectObject(hdc, oldPen);
-        SelectObject(hdc, oldBrush);
-        DeleteObject(pen);
+        EnsureGdiplus();
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::GraphicsPath path;
+        RoundRectPath(path, rc, radius);
+        Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
+        g.FillPath(&brush, &path);
+        if (borderW > 0) {
+            Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(border), GetGValue(border), GetBValue(border)),
+                             (Gdiplus::REAL)borderW);
+            g.DrawPath(&pen, &path);
+        }
     }
 
     inline void DrawCard(HDC hdc, const RECT& rc, int radius) {
@@ -430,41 +463,27 @@ namespace PanelStyle {
         // Dialog background shows through the rounded corners.
         FillRect(hdc, &rc, Brush(kBg));
 
-        HRGN clip = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1,
-                                       radius * 2, radius * 2);
-        SelectClipRgn(hdc, clip);
         if (primary && !disabled) {
             COLORREF from = pressed ? RGB(0x26, 0x65, 0xD8) : kGradFrom;
             COLORREF to   = pressed ? RGB(0x2D, 0x75, 0xF0) : kGradTo;
-            int w = rc.right - rc.left;
-            for (int x = 0; x < w; x++) {
-                double t = (w > 1) ? (double)x / (w - 1) : 0.0;
-                COLORREF c = RGB(
-                    (int)(GetRValue(from) + (GetRValue(to) - GetRValue(from)) * t),
-                    (int)(GetGValue(from) + (GetGValue(to) - GetGValue(from)) * t),
-                    (int)(GetBValue(from) + (GetBValue(to) - GetBValue(from)) * t));
-                RECT strip = { rc.left + x, rc.top, rc.left + x + 1, rc.bottom };
-                HBRUSH stripBrush = CreateSolidBrush(c);
-                FillRect(hdc, &strip, stripBrush);
-                DeleteObject(stripBrush);
-            }
+            EnsureGdiplus();
+            Gdiplus::Graphics g(hdc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::GraphicsPath path;
+            RoundRectPath(path, rc, radius);
+            Gdiplus::LinearGradientBrush brush(
+                Gdiplus::PointF((Gdiplus::REAL)rc.left, (Gdiplus::REAL)rc.top),
+                Gdiplus::PointF((Gdiplus::REAL)rc.right, (Gdiplus::REAL)rc.top),
+                Gdiplus::Color(255, GetRValue(from), GetGValue(from), GetBValue(from)),
+                Gdiplus::Color(255, GetRValue(to), GetGValue(to), GetBValue(to)));
+            g.FillPath(&brush, &path);
         } else {
             COLORREF fill = disabled ? RGB(0xF0, 0xF1, 0xF4)
                           : pressed  ? kTint
                           : hover    ? RGB(0xF5, 0xF8, 0xFF) : kCard;
-            FillRect(hdc, &rc, Brush(fill));
-        }
-        SelectClipRgn(hdc, NULL);
-        DeleteObject(clip);
-
-        if (!primary) {
-            HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            HPEN pen = CreatePen(PS_SOLID, 1, hover && !disabled ? kAccent : kBorder);
-            HPEN oldPen = (HPEN)SelectObject(hdc, pen);
-            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
-            SelectObject(hdc, oldPen);
-            SelectObject(hdc, oldBrush);
-            DeleteObject(pen);
+            FillRoundRect(hdc, rc, radius, fill,
+                          hover && !disabled ? kAccent : kBorder);
         }
 
         WCHAR text[128] = {0};
@@ -728,6 +747,15 @@ void PositionVolumeWindow()
     // Python: x = screen_width - width - 20, y = screen_height - 110 (physical screen bottom)
     int x = mi.rcMonitor.right - width - MulDiv(20, dpi, 96);
     int y = mi.rcMonitor.bottom - MulDiv(110, dpi, 96);
+
+    // Repositioning and resetting the window region on every volume
+    // change forces a full redraw of the layered window and flickers.
+    // Only touch the window when the target rect actually changed
+    // (first show, monitor or DPI change).
+    static RECT s_lastRect = { 0, 0, 0, 0 };
+    RECT rcNew = { x, y, x + width, y + height };
+    if (EqualRect(&rcNew, &s_lastRect)) return;
+    s_lastRect = rcNew;
 
     SetWindowPos(g_hVolumeWnd, HWND_TOPMOST, x, y, width, height,
         SWP_NOACTIVATE | SWP_NOZORDER);
@@ -1277,11 +1305,15 @@ void ShowVolumeDisplay(int volumePercent)
 
     PositionVolumeWindow();
 
-    ShowWindow(g_hVolumeWnd, SW_SHOWNOACTIVATE);
-    SetWindowPos(g_hVolumeWnd, HWND_TOPMOST, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (!IsWindowVisible(g_hVolumeWnd)) {
+        ShowWindow(g_hVolumeWnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(g_hVolumeWnd, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
 
-    InvalidateRect(g_hVolumeWnd, NULL, TRUE);
+    // FALSE: WM_PAINT redraws the whole card into a memory DC, so
+    // erasing the background first only adds a visible flicker frame.
+    InvalidateRect(g_hVolumeWnd, NULL, FALSE);
     UpdateWindow(g_hVolumeWnd);
 
     if (g_nVolumeTimerId) {
@@ -1603,13 +1635,25 @@ LRESULT CALLBACK VolumeWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
 {
     switch (message)
     {
+    case WM_ERASEBKGND:
+        return 1; // WM_PAINT covers the whole card; erasing flickers
+
     case WM_PAINT:
     {
         PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hWnd, &ps);
+        HDC paintDC = BeginPaint(hWnd, &ps);
 
         RECT rcClient;
         GetClientRect(hWnd, &rcClient);
+
+        // Double buffering: compose the card in a memory DC and copy
+        // it in one BitBlt, so intermediate drawing steps (card, bar
+        // background, gradient strips, text) never reach the screen.
+        HDC memDC = CreateCompatibleDC(paintDC);
+        HBITMAP memBmp = CreateCompatibleBitmap(paintDC, rcClient.right, rcClient.bottom);
+        HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
+        HDC hdc = memDC;
+        FillRect(memDC, &rcClient, PanelStyle::Brush(PanelStyle::kCard));
 
         int dpi = GetDeviceCaps(hdc, LOGPIXELSY);
         if (dpi <= 0) dpi = 96;
@@ -1672,6 +1716,11 @@ LRESULT CALLBACK VolumeWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
 
         SelectObject(hdc, hOldFont);
         DeleteObject(hFont);
+
+        BitBlt(paintDC, 0, 0, rcClient.right, rcClient.bottom, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBmp);
+        DeleteObject(memBmp);
+        DeleteDC(memDC);
 
         EndPaint(hWnd, &ps);
     }

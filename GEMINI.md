@@ -170,6 +170,10 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - **easyinstall의 `--register`/`--unregister` 자동 호출은 기본 꺼짐(opt-in)이다 (2026-12-31 사용자 결정, easyinstall v1.0.12).** 파일 연결·셸 메뉴 등록이 필요한 프로그램만 패키징 시 `package_dist.ps1 -Register`(또는 easyinstall CLI `--register 1`, GUI 체크박스)로 켠다. opt-in 현황: clearMax·easypic·easyzip(파일 연결/셸 메뉴), easycapture(시작프로그램 경로 갱신/해제), easyplayer(--unregister 파일 연결 정리). 나머지는 호출하지 않는다. 그래도 프로그램 진입부에서 `--register`/`--unregister`를 창 없이 처리하는 무음 처리는 방어선으로 유지한다.
 
 ## UI 디자인: tailremote 패널 스타일 (2027-01-01 사용자 지시, v2.7.7 적용)
-- 윈도우 프로그램 UI는 tailremote 패널 스타일로 한다: 배경 `#FAFAFC`, 흰색 둥근 카드(반경 14, 테두리 `#E8EAEE`, 부드러운 그림자), 본문 `#181B21`, 보조 `#707681`, accent `#347CF3`, 주요 버튼 그라데이션 `#2D75F0`→`#3A82F6`, 선택 tint `#ECF3FF`, Segoe UI/맑은 고딕, 넉넉한 여백. 구버전 Win32 회색 다이얼로그(GroupBox·COLOR_BTNFACE 배경) 금지, 연보라 금지.
+- 윈도우 프로그램 UI는 tailremote 패널 스타일로 한다: 배경 흰색 `#FFFFFF` (회색 배경 금지, 2027-01-01 사용자 지시; 카드는 테두리·그림자로 구분), 흰색 둥근 카드(반경 14, 테두리 `#E8EAEE`, 부드러운 그림자), 본문 `#181B21`, 보조 `#707681`, accent `#347CF3`, 주요 버튼 그라데이션 `#2D75F0`→`#3A82F6`, 선택 tint `#ECF3FF`, Segoe UI/맑은 고딕, 넉넉한 여백. 구버전 Win32 회색 다이얼로그(GroupBox·COLOR_BTNFACE 배경) 금지, 연보라 금지.
 - VolumeControl 적용 범위(v2.7.7): 설정/종료 타이머 대화상자는 카드형(`PanelStyle` 헬퍼, `.rc` 좌표와 코드의 카드 DLU 사각형이 일치해야 함), 모니터링 항목 그리드는 tint 슬롯+둥근 모서리, 볼륨 오버레이는 흰 둥근 카드+파란 그라데이션 바(창 영역으로 모서리 클립). 작업표시줄 모니터링 오버레이는 작업표시줄 배경색(ColorKey) 유지가 필수라 글자색만 패널 팔레트로 맞춘다.
 - 디자인 변경 시 기능 동작(특히 모니터링 우클릭 메뉴·훅 워치독·메뉴 위치 보정)은 건드리지 않는다.
+
+### 볼륨 오버레이 깜빡임 (2027-01-01 사용자 실기 지적, v2.7.8 수정)
+- **실제 실수**: v2.7.7에서 오버레이를 흰 둥근 카드로 바꾸면서 볼륨 조절 때마다 창이 깜빡였다. 원인은 세 가지가 겹친 것: (1) `ShowVolumeDisplay`가 매번 `PositionVolumeWindow`로 `SetWindowPos`+`SetWindowRgn(TRUE)`를 호출해 레이어드 창 전체 재그리기를 강제, (2) `InvalidateRect(..., TRUE)`로 배경을 먼저 지움, (3) `WM_PAINT`가 화면 DC에 직접 그려 중간 단계가 그대로 보임. 검은 배경 시절에는 지우기 색과 배경이 같아 안 보였을 뿐이다.
+- **방지 원칙**: 오버레이는 (a) 위치·크기·영역이 실제로 바뀔 때만 `SetWindowPos`/`SetWindowRgn`, (b) 이미 보이면 `ShowWindow` 생략, (c) `InvalidateRect(..., FALSE)` + `WM_ERASEBKGND`에서 1 반환, (d) `WM_PAINT`는 메모리 DC 더블 버퍼링 후 한 번의 `BitBlt`로 복사할 것.
