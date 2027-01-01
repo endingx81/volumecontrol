@@ -303,7 +303,7 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.8";
+static const wchar_t* const kAppVersion = L"2.7.9";
 
 // ---- tailremote panel style (2027-01-01 user direction) ----
 // Light background, white rounded cards, blue accent. Design only:
@@ -759,8 +759,8 @@ void PositionVolumeWindow()
 
     SetWindowPos(g_hVolumeWnd, HWND_TOPMOST, x, y, width, height,
         SWP_NOACTIVATE | SWP_NOZORDER);
-    int radius = MulDiv(14, (int)dpi, 96);
-    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+    // Square corners (2027-01-01 user): rectangular window region.
+    HRGN rgn = CreateRectRgn(0, 0, width + 1, height + 1);
     if (rgn) SetWindowRgn(g_hVolumeWnd, rgn, TRUE);
 }
 
@@ -1658,27 +1658,23 @@ LRESULT CALLBACK VolumeWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         int dpi = GetDeviceCaps(hdc, LOGPIXELSY);
         if (dpi <= 0) dpi = 96;
 
-        // White rounded card, matching the panel style; the window
-        // region (PositionVolumeWindow) clips the corners.
-        int radius = MulDiv(14, dpi, 96);
-        PanelStyle::FillRoundRect(hdc, rcClient, radius,
-                                  PanelStyle::kCard, PanelStyle::kBorder);
+        // White square-corner card (2027-01-01 user); the window
+        // region (PositionVolumeWindow) is rectangular too.
+        FillRect(hdc, &rcClient, PanelStyle::Brush(PanelStyle::kCard));
+        FrameRect(hdc, &rcClient, PanelStyle::Brush(PanelStyle::kBorder));
 
         int marginX = MulDiv(20, dpi, 96);
         int barTop = MulDiv(14, dpi, 96);
         int barBottom = MulDiv(24, dpi, 96);
-        int barRadius = (barBottom - barTop) / 2;
 
         RECT rcBarBg = { marginX, barTop, rcClient.right - marginX, barBottom };
-        PanelStyle::FillRoundRect(hdc, rcBarBg, barRadius,
-                                  PanelStyle::kBorder, PanelStyle::kBorder);
+        FillRect(hdc, &rcBarBg, PanelStyle::Brush(PanelStyle::kBorder));
 
         int barWidth = (int)((rcClient.right - marginX * 2) * g_nCurrentVolume / 100.0);
         if (barWidth > 0) {
             RECT rcBar = { marginX, barTop, marginX + barWidth, barBottom };
-            HRGN clip = CreateRoundRectRgn(rcBarBg.left, rcBarBg.top,
-                                           rcBarBg.right + 1, rcBarBg.bottom + 1,
-                                           barRadius * 2, barRadius * 2);
+            HRGN clip = CreateRectRgn(rcBarBg.left, rcBarBg.top,
+                                      rcBarBg.right + 1, rcBarBg.bottom + 1);
             SelectClipRgn(hdc, clip);
             int w = rcBarBg.right - rcBarBg.left;
             for (int x = 0; x < barWidth; x++) {
