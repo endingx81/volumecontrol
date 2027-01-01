@@ -36,6 +36,11 @@
 #define IDC_BTN_MOVEDOWN        1052
 #define IDC_STATIC_PREVIEW      1053
 #define IDC_BTN_CHECK_UPDATE    1054
+#define IDC_STATIC_HEADER1      1060
+#define IDC_STATIC_HEADER2      1061
+#define IDC_STATIC_HEADER3      1062
+#define IDC_STATIC_NOTE         1063
+#define IDC_STATIC_GRIDNOTE     1064
 
 #define IDD_SHUTDOWNTIMER       1036
 #define IDC_EDIT_HOURS          1037

@@ -301,7 +301,193 @@ void CreateSysMonitorWindow(HINSTANCE hInstance);
 void LaunchSysMonitorHost();
 void TerminateSysMonitorHost();
 
-static const wchar_t* const kAppVersion = L"2.7.6";
+static const wchar_t* const kAppVersion = L"2.7.7";
+
+// ---- tailremote panel style (2027-01-01 user direction) ----
+// Light background, white rounded cards, blue accent. Design only:
+// no behavior, hook, menu, or monitoring logic changes here.
+namespace PanelStyle {
+    const COLORREF kBg        = RGB(0xFA, 0xFA, 0xFC);
+    const COLORREF kCard      = RGB(0xFF, 0xFF, 0xFF);
+    const COLORREF kBorder    = RGB(0xE8, 0xEA, 0xEE);
+    const COLORREF kText      = RGB(0x18, 0x1B, 0x21);
+    const COLORREF kSecondary = RGB(0x70, 0x76, 0x81);
+    const COLORREF kAccent    = RGB(0x34, 0x7C, 0xF3);
+    const COLORREF kGradFrom  = RGB(0x2D, 0x75, 0xF0);
+    const COLORREF kGradTo    = RGB(0x3A, 0x82, 0xF6);
+    const COLORREF kTint      = RGB(0xEC, 0xF3, 0xFF);
+    const COLORREF kShadow    = RGB(0xE9, 0xEB, 0xEF);
+
+    inline HBRUSH Brush(COLORREF c) {
+        // Small fixed palette: cache one brush per color for process life.
+        static COLORREF colors[16] = {0};
+        static HBRUSH brushes[16] = {0};
+        static int count = 0;
+        for (int i = 0; i < count; i++)
+            if (colors[i] == c) return brushes[i];
+        HBRUSH b = CreateSolidBrush(c);
+        if (count < 16) { colors[count] = c; brushes[count] = b; count++; }
+        return b;
+    }
+
+    inline void FillRoundRect(HDC hdc, const RECT& rc, int radius,
+                              COLORREF fill, COLORREF border, int borderW = 1) {
+        HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, Brush(fill));
+        HPEN pen = CreatePen(PS_SOLID, borderW, border);
+        HPEN oldPen = (HPEN)SelectObject(hdc, pen);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+        SelectObject(hdc, oldPen);
+        SelectObject(hdc, oldBrush);
+        DeleteObject(pen);
+    }
+
+    inline void DrawCard(HDC hdc, const RECT& rc, int radius) {
+        RECT shadow = rc;
+        OffsetRect(&shadow, 0, 2);
+        FillRoundRect(hdc, shadow, radius, kShadow, kShadow);
+        FillRoundRect(hdc, rc, radius, kCard, kBorder);
+    }
+
+    // cardsDlu: card rectangles in dialog units, matching the .rc layout.
+    inline void DrawDialogBg(HWND hDlg, HDC hdc, const RECT* cardsDlu, int cardCount) {
+        RECT rcClient;
+        GetClientRect(hDlg, &rcClient);
+        FillRect(hdc, &rcClient, Brush(kBg));
+        UINT dpi = GetWindowDpi(hDlg);
+        int radius = MulDiv(14, (int)dpi, 96);
+        for (int i = 0; i < cardCount; i++) {
+            RECT rc = cardsDlu[i];
+            MapDialogRect(hDlg, &rc);
+            DrawCard(hdc, rc, radius);
+        }
+    }
+
+    inline INT_PTR CtlColor(HWND hDlg, WPARAM wParam, LPARAM lParam) {
+        HDC hdc = (HDC)wParam;
+        HWND hCtl = (HWND)lParam;
+        int id = GetDlgCtrlID(hCtl);
+        bool secondary = (id == IDC_STATIC_NOTE || id == IDC_STATIC_GRIDNOTE);
+        SetTextColor(hdc, secondary ? kSecondary : kText);
+        SetBkMode(hdc, TRANSPARENT);
+        // Every non-button control sits on a white card.
+        return (INT_PTR)Brush(kCard);
+    }
+
+    inline LRESULT CALLBACK ButtonSubclass(HWND hWnd, UINT msg, WPARAM wParam,
+                                           LPARAM lParam, UINT_PTR, DWORD_PTR) {
+        if (msg == WM_MOUSEMOVE) {
+            if (!GetPropW(hWnd, L"PanelHover")) {
+                SetPropW(hWnd, L"PanelHover", (HANDLE)1);
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
+                TrackMouseEvent(&tme);
+                InvalidateRect(hWnd, NULL, FALSE);
+            }
+        } else if (msg == WM_MOUSELEAVE) {
+            RemovePropW(hWnd, L"PanelHover");
+            InvalidateRect(hWnd, NULL, FALSE);
+        } else if (msg == WM_NCDESTROY) {
+            RemovePropW(hWnd, L"PanelHover");
+            RemoveWindowSubclass(hWnd, ButtonSubclass, 1);
+        }
+        return DefSubclassProc(hWnd, msg, wParam, lParam);
+    }
+
+    inline void ApplyToDialog(HWND hDlg, const int* headerIds, int headerCount,
+                              const int* buttonIds, int buttonCount) {
+        UINT dpi = GetWindowDpi(hDlg);
+        HFONT hHeader = CreateFontW(-MulDiv(14, (int)dpi, 96), 0, 0, 0, FW_BOLD,
+            FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Malgun Gothic");
+        SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)hHeader);
+        for (int i = 0; i < headerCount; i++) {
+            HWND h = GetDlgItem(hDlg, headerIds[i]);
+            if (h) SendMessageW(h, WM_SETFONT, (WPARAM)hHeader, TRUE);
+        }
+        for (int i = 0; i < buttonCount; i++) {
+            HWND h = GetDlgItem(hDlg, buttonIds[i]);
+            if (h) SetWindowSubclass(h, ButtonSubclass, 1, 0);
+        }
+    }
+
+    inline void CleanupDialog(HWND hDlg) {
+        HFONT hHeader = (HFONT)GetWindowLongPtrW(hDlg, DWLP_USER);
+        if (hHeader) {
+            SetWindowLongPtrW(hDlg, DWLP_USER, 0);
+            DeleteObject(hHeader);
+        }
+    }
+
+    inline void DrawButton(const DRAWITEMSTRUCT* dis, bool primary) {
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        HWND hBtn = dis->hwndItem;
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+        bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+        bool hover = GetPropW(hBtn, L"PanelHover") != NULL;
+        UINT dpi = GetWindowDpi(hBtn);
+        int radius = MulDiv(8, (int)dpi, 96);
+
+        // Dialog background shows through the rounded corners.
+        FillRect(hdc, &rc, Brush(kBg));
+
+        HRGN clip = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1,
+                                       radius * 2, radius * 2);
+        SelectClipRgn(hdc, clip);
+        if (primary && !disabled) {
+            COLORREF from = pressed ? RGB(0x26, 0x65, 0xD8) : kGradFrom;
+            COLORREF to   = pressed ? RGB(0x2D, 0x75, 0xF0) : kGradTo;
+            int w = rc.right - rc.left;
+            for (int x = 0; x < w; x++) {
+                double t = (w > 1) ? (double)x / (w - 1) : 0.0;
+                COLORREF c = RGB(
+                    (int)(GetRValue(from) + (GetRValue(to) - GetRValue(from)) * t),
+                    (int)(GetGValue(from) + (GetGValue(to) - GetGValue(from)) * t),
+                    (int)(GetBValue(from) + (GetBValue(to) - GetBValue(from)) * t));
+                RECT strip = { rc.left + x, rc.top, rc.left + x + 1, rc.bottom };
+                HBRUSH stripBrush = CreateSolidBrush(c);
+                FillRect(hdc, &strip, stripBrush);
+                DeleteObject(stripBrush);
+            }
+        } else {
+            COLORREF fill = disabled ? RGB(0xF0, 0xF1, 0xF4)
+                          : pressed  ? kTint
+                          : hover    ? RGB(0xF5, 0xF8, 0xFF) : kCard;
+            FillRect(hdc, &rc, Brush(fill));
+        }
+        SelectClipRgn(hdc, NULL);
+        DeleteObject(clip);
+
+        if (!primary) {
+            HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            HPEN pen = CreatePen(PS_SOLID, 1, hover && !disabled ? kAccent : kBorder);
+            HPEN oldPen = (HPEN)SelectObject(hdc, pen);
+            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+            SelectObject(hdc, oldPen);
+            SelectObject(hdc, oldBrush);
+            DeleteObject(pen);
+        }
+
+        WCHAR text[128] = {0};
+        GetWindowTextW(hBtn, text, 128);
+        HFONT hFont = (HFONT)SendMessageW(hBtn, WM_GETFONT, 0, 0);
+        HFONT oldFont = hFont ? (HFONT)SelectObject(hdc, hFont) : NULL;
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, disabled ? kSecondary
+                        : primary  ? RGB(0xFF, 0xFF, 0xFF) : kText);
+        RECT rcText = rc;
+        if (pressed) OffsetRect(&rcText, 0, 1);
+        DrawTextW(hdc, text, -1, &rcText,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (oldFont) SelectObject(hdc, oldFont);
+
+        if (dis->itemState & ODS_FOCUS) {
+            RECT rcFocus = rc;
+            InflateRect(&rcFocus, -3, -3);
+            DrawFocusRect(hdc, &rcFocus);
+        }
+    }
+}
+
 
 static void PrepareForUpdateShutdown()
 {
@@ -401,7 +587,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     wcGrid.lpfnWndProc = MetricGridWndProc;
     wcGrid.hInstance = hInstance;
     wcGrid.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wcGrid.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wcGrid.hbrBackground = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
     wcGrid.lpszClassName = L"MetricGridClass";
     RegisterClassExW(&wcGrid);
 
@@ -494,11 +680,11 @@ void CreateVolumeWindow(HINSTANCE hInstance)
 {
     WNDCLASSEXW wcVolume = { 0 };
     wcVolume.cbSize = sizeof(WNDCLASSEX);
-    wcVolume.style = CS_HREDRAW | CS_VREDRAW;
+    wcVolume.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
     wcVolume.lpfnWndProc = VolumeWndProc;
     wcVolume.hInstance = hInstance;
     wcVolume.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wcVolume.hbrBackground = CreateSolidBrush(RGB(43, 43, 43));
+    wcVolume.hbrBackground = CreateSolidBrush(PanelStyle::kCard);
     wcVolume.lpszClassName = L"VolumeDisplayClass";
     RegisterClassExW(&wcVolume);
 
@@ -512,7 +698,7 @@ void CreateVolumeWindow(HINSTANCE hInstance)
     );
 
     if (g_hVolumeWnd) {
-        SetLayeredWindowAttributes(g_hVolumeWnd, 0, 230, LWA_ALPHA);
+        SetLayeredWindowAttributes(g_hVolumeWnd, 0, 242, LWA_ALPHA);
         PositionVolumeWindow();
         ShowWindow(g_hVolumeWnd, SW_HIDE);
     }
@@ -545,6 +731,9 @@ void PositionVolumeWindow()
 
     SetWindowPos(g_hVolumeWnd, HWND_TOPMOST, x, y, width, height,
         SWP_NOACTIVATE | SWP_NOZORDER);
+    int radius = MulDiv(14, (int)dpi, 96);
+    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+    if (rgn) SetWindowRgn(g_hVolumeWnd, rgn, TRUE);
 }
 
 BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
@@ -1422,35 +1611,55 @@ LRESULT CALLBACK VolumeWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         RECT rcClient;
         GetClientRect(hWnd, &rcClient);
 
-        HBRUSH hBrushBg = CreateSolidBrush(RGB(43, 43, 43));
-        FillRect(hdc, &rcClient, hBrushBg);
-        DeleteObject(hBrushBg);
-
         int dpi = GetDeviceCaps(hdc, LOGPIXELSY);
         if (dpi <= 0) dpi = 96;
 
+        // White rounded card, matching the panel style; the window
+        // region (PositionVolumeWindow) clips the corners.
+        int radius = MulDiv(14, dpi, 96);
+        PanelStyle::FillRoundRect(hdc, rcClient, radius,
+                                  PanelStyle::kCard, PanelStyle::kBorder);
+
         int marginX = MulDiv(20, dpi, 96);
-        int barTop = MulDiv(15, dpi, 96);
-        int barBottom = MulDiv(25, dpi, 96);
+        int barTop = MulDiv(14, dpi, 96);
+        int barBottom = MulDiv(24, dpi, 96);
+        int barRadius = (barBottom - barTop) / 2;
 
         RECT rcBarBg = { marginX, barTop, rcClient.right - marginX, barBottom };
-        HBRUSH hBrushBarBg = CreateSolidBrush(RGB(64, 64, 64));
-        FillRect(hdc, &rcBarBg, hBrushBarBg);
-        DeleteObject(hBrushBarBg);
+        PanelStyle::FillRoundRect(hdc, rcBarBg, barRadius,
+                                  PanelStyle::kBorder, PanelStyle::kBorder);
 
         int barWidth = (int)((rcClient.right - marginX * 2) * g_nCurrentVolume / 100.0);
         if (barWidth > 0) {
             RECT rcBar = { marginX, barTop, marginX + barWidth, barBottom };
-            HBRUSH hBrushBar = CreateSolidBrush(RGB(255, 255, 255));
-            FillRect(hdc, &rcBar, hBrushBar);
-            DeleteObject(hBrushBar);
+            HRGN clip = CreateRoundRectRgn(rcBarBg.left, rcBarBg.top,
+                                           rcBarBg.right + 1, rcBarBg.bottom + 1,
+                                           barRadius * 2, barRadius * 2);
+            SelectClipRgn(hdc, clip);
+            int w = rcBarBg.right - rcBarBg.left;
+            for (int x = 0; x < barWidth; x++) {
+                double t = (w > 1) ? (double)x / (w - 1) : 0.0;
+                COLORREF c = RGB(
+                    (int)(GetRValue(PanelStyle::kGradFrom) +
+                          (GetRValue(PanelStyle::kGradTo) - GetRValue(PanelStyle::kGradFrom)) * t),
+                    (int)(GetGValue(PanelStyle::kGradFrom) +
+                          (GetGValue(PanelStyle::kGradTo) - GetGValue(PanelStyle::kGradFrom)) * t),
+                    (int)(GetBValue(PanelStyle::kGradFrom) +
+                          (GetBValue(PanelStyle::kGradTo) - GetBValue(PanelStyle::kGradFrom)) * t));
+                RECT strip = { marginX + x, barTop, marginX + x + 1, barBottom };
+                HBRUSH stripBrush = CreateSolidBrush(c);
+                FillRect(hdc, &strip, stripBrush);
+                DeleteObject(stripBrush);
+            }
+            SelectClipRgn(hdc, NULL);
+            DeleteObject(clip);
         }
 
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(255, 255, 255));
+        SetTextColor(hdc, PanelStyle::kText);
 
         int fontHeight = -MulDiv(14, dpi, 96);
-        HFONT hFont = CreateFontW(fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        HFONT hFont = CreateFontW(fontHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         HFONT hOldFont = (HFONT)SelectObject(hdc, hFont);
@@ -1458,7 +1667,7 @@ LRESULT CALLBACK VolumeWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         WCHAR szVolume[32];
         swprintf_s(szVolume, L"Volume: %d%%", g_nCurrentVolume);
 
-        RECT rcText = { 0, MulDiv(30, dpi, 96), rcClient.right, MulDiv(45, dpi, 96) };
+        RECT rcText = { 0, MulDiv(28, dpi, 96), rcClient.right, MulDiv(46, dpi, 96) };
         DrawText(hdc, szVolume, -1, &rcText, DT_CENTER | DT_SINGLELINE);
 
         SelectObject(hdc, hOldFont);
@@ -1632,7 +1841,7 @@ void RenderMonitoringDisplay(HDC hdc, const RECT& rc, const MetricItem* items, b
     int r2 = r1 + lineH;
 
     bool isLight = IsWindowsLightTheme();
-    COLORREF clrText  = isLight ? RGB(20, 20, 20)  : RGB(245, 245, 245);
+    COLORREF clrText  = isLight ? PanelStyle::kText : RGB(245, 247, 250);
     COLORREF clrAlert = isLight ? RGB(225, 10, 10) : RGB(255, 50, 50);
 
     MEMORYSTATUSEX ms = { sizeof(ms) };
@@ -1644,13 +1853,28 @@ void RenderMonitoringDisplay(HDC hdc, const RECT& rc, const MetricItem* items, b
     int colSpacing = MulDiv(20, dpi, 96);
     CalculateColumnsLayout(items, METRIC_COUNT, startX, colSpacing, cols, dpi);
 
+    if (isPreview && !cols.empty()) {
+        // The settings preview is narrower than the taskbar overlay at
+        // high DPI; scale columns to fit so no metric is clipped.
+        // (Taskbar rendering, isPreview=false, is unchanged.)
+        int totalW = cols.back().x + cols.back().width - startX;
+        int availW = (rc.right - rc.left) - MulDiv(20, dpi, 96);
+        if (totalW > availW && availW > 0) {
+            double scale = (double)availW / totalW;
+            for (auto& col : cols) {
+                col.x = startX + (int)((col.x - startX) * scale);
+                col.width = (int)(col.width * scale);
+            }
+        }
+    }
+
     if (cols.empty()) {
-        SetTextColor(hdc, isLight ? RGB(120, 120, 120) : RGB(160, 160, 160));
+        SetTextColor(hdc, isLight ? PanelStyle::kSecondary : RGB(168, 174, 187));
         RECT rcEmpty = { rc.left + MulDiv(10, dpi, 96), r1, rc.right - MulDiv(10, dpi, 96), r1 + lineH };
         DrawTextW(hdc, L"표시할 모니터링 항목이 없습니다.", -1, &rcEmpty, DT_LEFT | DT_SINGLELINE);
     }
     else if (!isPreview && (!g_pHWData || g_pHWData->MemUsedGB <= 0.0f)) {
-        SetTextColor(hdc, isLight ? RGB(100, 100, 100) : RGB(160, 160, 160));
+        SetTextColor(hdc, isLight ? PanelStyle::kSecondary : RGB(168, 174, 187));
         RECT rcWait = { rc.left + MulDiv(6, dpi, 96), r1, rc.right, r1 + lineH };
         DrawTextW(hdc, L"Waiting for hardware data...", -1, &rcWait, DT_LEFT | DT_SINGLELINE);
     }
@@ -2089,8 +2313,7 @@ LRESULT CALLBACK MetricGridWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
         HBITMAP memBmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
         HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
 
-        HBRUSH hBgBrush = (HBRUSH)(COLOR_BTNFACE + 1);
-        FillRect(memDC, &rc, hBgBrush);
+        FillRect(memDC, &rc, PanelStyle::Brush(PanelStyle::kCard));
 
         SetBkMode(memDC, TRANSPARENT);
 
@@ -2110,14 +2333,15 @@ LRESULT CALLBACK MetricGridWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Malgun Gothic");
         HFONT oldFont = (HFONT)SelectObject(memDC, hFont);
 
-        bool isLight = IsWindowsLightTheme();
-        COLORREF clrHeader = RGB(130, 130, 130);
-        COLORREF clrCardBg = isLight ? RGB(255, 255, 255) : RGB(42, 42, 45);
-        COLORREF clrCardHover = isLight ? RGB(235, 242, 255) : RGB(55, 58, 65);
-        COLORREF clrCardBorder = isLight ? RGB(215, 215, 220) : RGB(65, 65, 70);
-        COLORREF clrCardDropBorder = RGB(0, 120, 215);
-        COLORREF clrText = isLight ? RGB(20, 20, 20) : RGB(240, 240, 240);
-        COLORREF clrTextDisabled = RGB(150, 150, 150);
+        // Settings dialog is always the light panel style, regardless
+        // of the Windows taskbar theme.
+        COLORREF clrHeader = PanelStyle::kSecondary;
+        COLORREF clrCardBg = PanelStyle::kBg;
+        COLORREF clrCardHover = PanelStyle::kTint;
+        COLORREF clrCardBorder = PanelStyle::kBorder;
+        COLORREF clrCardDropBorder = PanelStyle::kAccent;
+        COLORREF clrText = PanelStyle::kText;
+        COLORREF clrTextDisabled = PanelStyle::kSecondary;
 
         int gap = 6;
         int availW = rc.right - rc.left - 8 - 3 * gap;
@@ -2149,17 +2373,12 @@ LRESULT CALLBACK MetricGridWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             bool isDrop = (s_bDragging && s_iDropSlot == i && s_iDragSlot != i);
             bool isHover = (!s_bDragging && s_iHoverSlot == i);
 
-            HBRUSH hBrushCard = CreateSolidBrush(isHover ? clrCardHover : clrCardBg);
-            FillRect(memDC, &rcSlot, hBrushCard);
-            DeleteObject(hBrushCard);
-
-            HPEN hPenBorder = CreatePen(PS_SOLID, isDrop ? 2 : 1, isDrop ? clrCardDropBorder : clrCardBorder);
-            HPEN oldPen = (HPEN)SelectObject(memDC, hPenBorder);
-            HBRUSH oldBrush = (HBRUSH)SelectObject(memDC, GetStockObject(NULL_BRUSH));
-            Rectangle(memDC, rcSlot.left, rcSlot.top, rcSlot.right, rcSlot.bottom);
-            SelectObject(memDC, oldBrush);
-            SelectObject(memDC, oldPen);
-            DeleteObject(hPenBorder);
+            COLORREF slotFill = isEnabled ? PanelStyle::kTint
+                                : isHover ? clrCardHover : clrCardBg;
+            COLORREF slotBorder = isDrop ? clrCardDropBorder
+                                  : isEnabled ? RGB(0xC7, 0xDB, 0xFB) : clrCardBorder;
+            PanelStyle::FillRoundRect(memDC, rcSlot, MulDiv(8, dpi, 96),
+                                      slotFill, slotBorder, isDrop ? 2 : 1);
 
             int cbSize = 13;
             int cbX = x + 6;
@@ -2167,18 +2386,15 @@ LRESULT CALLBACK MetricGridWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             RECT rcCheck = { cbX, cbY, cbX + cbSize, cbY + cbSize };
 
             if (isEnabled) {
-                HBRUSH hBrCheck = CreateSolidBrush(RGB(0, 120, 215));
-                FillRect(memDC, &rcCheck, hBrCheck);
-                DeleteObject(hBrCheck);
+                PanelStyle::FillRoundRect(memDC, rcCheck, 3,
+                                          PanelStyle::kAccent, PanelStyle::kAccent);
 
                 SelectObject(memDC, hFontSmall);
                 SetTextColor(memDC, RGB(255, 255, 255));
                 DrawTextW(memDC, L"\u2713", -1, &rcCheck, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             } else {
-                HBRUSH hBrCheck = CreateSolidBrush(isLight ? RGB(250, 250, 250) : RGB(35, 35, 35));
-                FillRect(memDC, &rcCheck, hBrCheck);
-                DeleteObject(hBrCheck);
-                FrameRect(memDC, &rcCheck, (HBRUSH)GetStockObject(GRAY_BRUSH));
+                PanelStyle::FillRoundRect(memDC, rcCheck, 3,
+                                          PanelStyle::kCard, RGB(0xC9, 0xCE, 0xD6));
             }
 
             SelectObject(memDC, isEnabled ? hFontBold : hFont);
@@ -2189,7 +2405,7 @@ LRESULT CALLBACK MetricGridWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
             RECT rcGrip = { x + colW - 12, y, x + colW - 2, y + rowH };
             SelectObject(memDC, hFontSmall);
-            SetTextColor(memDC, RGB(170, 170, 170));
+            SetTextColor(memDC, RGB(0xB0, 0xB6, 0xC0));
             DrawTextW(memDC, L"\u22EE", -1, &rcGrip, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
@@ -2215,10 +2431,27 @@ LRESULT CALLBACK MetricGridWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
 INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    static const RECT kCards[] = { {12, 12, 308, 86}, {12, 94, 308, 196}, {12, 204, 308, 268} };
     switch (message)
     {
+    case WM_ERASEBKGND:
+        PanelStyle::DrawDialogBg(hDlg, (HDC)wParam, kCards, 3);
+        return (INT_PTR)TRUE;
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+        return PanelStyle::CtlColor(hDlg, wParam, lParam);
+
+    case WM_DESTROY:
+        PanelStyle::CleanupDialog(hDlg);
+        return (INT_PTR)FALSE;
+
     case WM_INITDIALOG:
     {
+        static const int kHeaders[] = { IDC_STATIC_HEADER1, IDC_STATIC_HEADER2, IDC_STATIC_HEADER3 };
+        static const int kButtons[] = { IDC_BTN_CHECK_UPDATE, IDOK, IDCANCEL };
+        PanelStyle::ApplyToDialog(hDlg, kHeaders, 3, kButtons, 3);
         UpdateTaskbarColors();
         CheckDlgButton(hDlg, IDC_CHK_AUTOSTART, IsAutoStartEnabled() ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_SCREENSAVER, g_bPreventScreensaver ? BST_CHECKED : BST_UNCHECKED);
@@ -2235,8 +2468,26 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
         LPDRAWITEMSTRUCT pDIS = (LPDRAWITEMSTRUCT)lParam;
         if (pDIS->CtlID == IDC_STATIC_PREVIEW) {
             RECT rc = pDIS->rcItem;
+            UINT dpi = GetWindowDpi(hDlg);
+            int radius = MulDiv(8, (int)dpi, 96);
+            HRGN clip = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1,
+                                           radius * 2, radius * 2);
+            SelectClipRgn(pDIS->hDC, clip);
             RenderMonitoringDisplay(pDIS->hDC, rc, s_dlgMetrics, true);
-            FrameRect(pDIS->hDC, &rc, GetSysColorBrush(COLOR_3DSHADOW));
+            SelectClipRgn(pDIS->hDC, NULL);
+            DeleteObject(clip);
+            HBRUSH oldBrush = (HBRUSH)SelectObject(pDIS->hDC, GetStockObject(NULL_BRUSH));
+            HPEN pen = CreatePen(PS_SOLID, 1, PanelStyle::kBorder);
+            HPEN oldPen = (HPEN)SelectObject(pDIS->hDC, pen);
+            RoundRect(pDIS->hDC, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+            SelectObject(pDIS->hDC, oldPen);
+            SelectObject(pDIS->hDC, oldBrush);
+            DeleteObject(pen);
+            return (INT_PTR)TRUE;
+        }
+        if (pDIS->CtlID == IDOK || pDIS->CtlID == IDCANCEL ||
+            pDIS->CtlID == IDC_BTN_CHECK_UPDATE) {
+            PanelStyle::DrawButton(pDIS, pDIS->CtlID == IDOK);
             return (INT_PTR)TRUE;
         }
         break;
@@ -2282,15 +2533,44 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
 
 INT_PTR CALLBACK ShutdownTimerDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    static const RECT kCards[] = { {12, 12, 208, 68} };
     switch (message)
     {
+    case WM_ERASEBKGND:
+        PanelStyle::DrawDialogBg(hDlg, (HDC)wParam, kCards, 1);
+        return (INT_PTR)TRUE;
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+        return PanelStyle::CtlColor(hDlg, wParam, lParam);
+
+    case WM_DRAWITEM:
+    {
+        LPDRAWITEMSTRUCT pDIS = (LPDRAWITEMSTRUCT)lParam;
+        if (pDIS->CtlID == IDOK || pDIS->CtlID == IDCANCEL) {
+            PanelStyle::DrawButton(pDIS, pDIS->CtlID == IDOK);
+            return (INT_PTR)TRUE;
+        }
+        break;
+    }
+
+    case WM_DESTROY:
+        PanelStyle::CleanupDialog(hDlg);
+        return (INT_PTR)FALSE;
+
     case WM_INITDIALOG:
+    {
+        static const int kHeaders[] = { IDC_STATIC_HEADER1 };
+        static const int kButtons[] = { IDOK, IDCANCEL };
+        PanelStyle::ApplyToDialog(hDlg, kHeaders, 1, kButtons, 2);
         SetDlgItemTextW(hDlg, IDC_EDIT_HOURS, L"00");
         SetDlgItemTextW(hDlg, IDC_EDIT_MINUTES, L"00");
         SetDlgItemTextW(hDlg, IDC_EDIT_SECONDS, L"00");
         SetFocus(GetDlgItem(hDlg, IDC_EDIT_HOURS));
         SendDlgItemMessageW(hDlg, IDC_EDIT_HOURS, EM_SETSEL, 0, -1);
         return (INT_PTR)FALSE;
+    }
 
     case WM_COMMAND:
         if ((LOWORD(wParam) == IDC_EDIT_HOURS || LOWORD(wParam) == IDC_EDIT_MINUTES ||
